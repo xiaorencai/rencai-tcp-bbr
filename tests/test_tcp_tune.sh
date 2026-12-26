@@ -48,6 +48,7 @@ assert_rc() {
 export RENCAI_TCP_LIB_ONLY=1
 # shellcheck disable=SC1090
 . "$TUNE_SH"
+unset RENCAI_TCP_LIB_ONLY
 
 printf '=== Profile Sizing Tests ===\n'
 compute_profile 435 200 45 256 1 yes
