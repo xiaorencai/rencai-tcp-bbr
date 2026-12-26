@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unit & CLI tests for tcp-tune.sh (strict POSIX sh)
+# Unit, interactive menu, and loopback iperf3 tests for tcp-tune.sh (strict POSIX sh)
 set -eu
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)"
@@ -90,7 +90,37 @@ assert_eq "large 3G bw wmem_cap 128M" "134217728" "$PROF_WMEM_CAP"
 assert_eq "large 3G bw wmem_max 128M" "134217728" "$PROF_WMEM_MAX"
 assert_eq "large 3G bw rmem_max 64M" "67108864" "$PROF_RMEM_MAX"
 
-printf '=== iperf3 Parser Tests ===\n'
+printf '=== Host:Port Parser Tests ===\n'
+parse_host_port "203.0.113.10" "5201"
+assert_eq "ipv4 default port host" "203.0.113.10" "$HP_HOST"
+assert_eq "ipv4 default port" "5201" "$HP_PORT"
+
+parse_host_port "example.com:8080" "5201"
+assert_eq "domain custom port host" "example.com" "$HP_HOST"
+assert_eq "domain custom port" "8080" "$HP_PORT"
+
+parse_host_port "[2001:db8::1]:9001" "5201"
+assert_eq "bracketed ipv6 custom port host" "2001:db8::1" "$HP_HOST"
+assert_eq "bracketed ipv6 custom port" "9001" "$HP_PORT"
+
+parse_host_port "[2001:db8::1]" "5201"
+assert_eq "bracketed ipv6 default port host" "2001:db8::1" "$HP_HOST"
+assert_eq "bracketed ipv6 default port" "5201" "$HP_PORT"
+
+parse_host_port "2001:db8::1" "5201"
+assert_eq "bare ipv6 default port host" "2001:db8::1" "$HP_HOST"
+assert_eq "bare ipv6 default port" "5201" "$HP_PORT"
+
+_hp_rc=0; parse_host_port "example.com:70000" "5201" || _hp_rc=$?
+assert_rc "invalid port > 65535 rejected" "1" "$_hp_rc"
+_hp_rc=0; parse_host_port "example.com:0" "5201" || _hp_rc=$?
+assert_rc "invalid port 0 rejected" "1" "$_hp_rc"
+_hp_rc=0; parse_host_port "[2001:db8::1:5201" "5201" || _hp_rc=$?
+assert_rc "malformed bracket rejected" "1" "$_hp_rc"
+_hp_rc=0; parse_host_port "" "5201" || _hp_rc=$?
+assert_rc "empty target rejected" "1" "$_hp_rc"
+
+printf '=== iperf3 Parser Tests (client & server) ===\n'
 parse_iperf_text <<'EOF'
 Connecting to host example.com, port 5201
 [  5] local 203.0.113.10 port 43000 connected to 203.0.113.20 port 5201
@@ -133,6 +163,34 @@ _bad_rc=0
 printf 'iperf3: error - unable to connect to server\n' | parse_iperf_text || _bad_rc=$?
 assert_rc "empty/error iperf3 returns non-zero" "1" "$_bad_rc"
 
+# Server-side (-R) sender-only fixture
+parse_iperf_text server <<'EOF'
+Accepted connection from 203.0.113.20, port 55123
+[ ID] Interval           Transfer     Bitrate         Retr
+[  5]   0.00-6.00   sec   730 MBytes  1020.5 Mbits/sec   12             sender
+EOF
+assert_eq "server -R sender-only status" "OK" "$IPF_STATUS"
+assert_eq "server -R sender-only send" "1020.5" "$IPF_SEND_MBPS"
+assert_eq "server -R sender-only retr" "12" "$IPF_RETR"
+
+# Server-side (-R) -P 4 [SUM] fixture
+parse_iperf_text server <<'EOF'
+[  5]   0.00-6.00   sec   200 MBytes  280.0 Mbits/sec    4             sender
+[SUM]   0.00-6.00   sec   800 MBytes  1120.0 Mbits/sec   18             sender
+EOF
+assert_eq "server -R SUM prefers aggregate send" "1120.0" "$IPF_SEND_MBPS"
+assert_eq "server -R SUM prefers aggregate retr" "18" "$IPF_RETR"
+
+# Server-side receiver-only fixture (client forgot -R)
+_wdir_rc=0
+parse_iperf_text server <<'EOF' || _wdir_rc=$?
+Accepted connection from 203.0.113.20, port 55124
+[ ID] Interval           Transfer     Bitrate
+[  5]   0.00-6.00   sec   35.0 MBytes  48.9 Mbits/sec                  receiver
+EOF
+assert_rc "server receiver-only returns 2" "2" "$_wdir_rc"
+assert_eq "server receiver-only status WRONG_DIR" "WRONG_DIR" "$IPF_STATUS"
+
 printf '=== ss Snapshot Parser Tests ===\n'
 parse_ss_snapshot <<'EOF'
 ESTAB 0 0 203.0.113.10:40001 203.0.113.20:5201
@@ -165,10 +223,12 @@ assert_rc "much lower recv and higher retr loses" "1" "$_worse_rc"
 printf '=== CLI Integration Tests ===\n'
 _help="$(sh "$TUNE_SH" --help)"
 assert_contains "--help shows Usage" "$_help" "Usage:"
+assert_contains "--help shows --iperf-listen" "$_help" "--iperf-listen"
+assert_contains "--help shows --test" "$_help" "--test"
 assert_contains "--help shows example.com" "$_help" "example.com:5201"
 
 _ver="$(sh "$TUNE_SH" --version)"
-assert_eq "--version returns 1.0.0" "1.0.0" "$_ver"
+assert_eq "--version returns 1.1.0" "1.1.0" "$_ver"
 
 _dry="$(sh "$TUNE_SH" --dry-run --bw 500 --rtt 150 --maxrate 480 --forward)"
 assert_contains "--dry-run header" "$_dry" "Dry Run (no changes made)"
@@ -180,6 +240,51 @@ assert_contains "--dry-run enables ip_forward" "$_dry" "net.ipv4.ip_forward = 1"
 _st="$(sh "$TUNE_SH" --status)"
 assert_contains "--status header" "$_st" "Status ==="
 assert_contains "--status shows OS / Kernel" "$_st" "OS / Kernel:"
+
+printf '=== Interactive Menu Tests ===\n'
+_menu7="$(printf '7\n0\n' | RENCAI_TCP_USE_STDIO=1 sh "$TUNE_SH" --menu 2>&1)"
+assert_contains "menu shows Chinese title" "$_menu7" "调优工具"
+assert_contains "menu option 4 mentions NAT" "$_menu7" "NAT"
+assert_contains "menu option 7 runs status" "$_menu7" "Status ==="
+assert_contains "menu option 0 exits cleanly" "$_menu7" "已退出"
+
+_menu6="$(printf '6\n\n\n\n0\n' | RENCAI_TCP_USE_STDIO=1 sh "$TUNE_SH" --menu 2>&1)"
+assert_contains "menu option 6 runs dry-run" "$_menu6" "Dry Run (no changes made)"
+
+if [ "$(id -u)" -ne 0 ]; then
+    _menu1="$(printf '1\n0\n' | RENCAI_TCP_USE_STDIO=1 sh "$TUNE_SH" --menu 2>&1)"
+    assert_contains "menu option 1 warns non-root" "$_menu1" "root"
+fi
+
+if command -v iperf3 >/dev/null 2>&1; then
+    printf '=== Live Loopback iperf3 Server/Client Tests ===\n'
+    _lb_srv1="$(mktemp /tmp/rtb-lb1.XXXXXX)"
+    iperf3 -s -p 15201 -1 -f m > "$_lb_srv1" 2>&1 &
+    _lb_pid1="$!"
+    sleep 1
+    iperf3 -c 127.0.0.1 -p 15201 -R -t 2 -P 1 >/dev/null 2>&1 || true
+    wait "$_lb_pid1" 2>/dev/null || true
+    _lb_rc1=0
+    parse_iperf_text server < "$_lb_srv1" || _lb_rc1=$?
+    rm -f "$_lb_srv1"
+    assert_rc "live loopback -R server parse returns 0" "0" "$_lb_rc1"
+    assert_eq "live loopback -R server status OK" "OK" "$IPF_STATUS"
+    assert_eq "live loopback -R send mbps non-empty" "yes" "$([ -n "$IPF_SEND_MBPS" ] && printf 'yes' || printf 'no')"
+
+    _lb_srv2="$(mktemp /tmp/rtb-lb2.XXXXXX)"
+    iperf3 -s -p 15202 -1 -f m > "$_lb_srv2" 2>&1 &
+    _lb_pid2="$!"
+    sleep 1
+    iperf3 -c 127.0.0.1 -p 15202 -t 2 -P 1 >/dev/null 2>&1 || true
+    wait "$_lb_pid2" 2>/dev/null || true
+    _lb_rc2=0
+    parse_iperf_text server < "$_lb_srv2" || _lb_rc2=$?
+    rm -f "$_lb_srv2"
+    assert_rc "live loopback no -R server parse returns 2" "2" "$_lb_rc2"
+    assert_eq "live loopback no -R status WRONG_DIR" "WRONG_DIR" "$IPF_STATUS"
+else
+    printf '=== Live Loopback iperf3 Tests SKIPPED (iperf3 not installed) ===\n'
+fi
 
 printf '\n=== Summary: %s passed, %s failed ===\n' "$(( TESTS_RUN - TESTS_FAIL ))" "$TESTS_FAIL"
 [ "$TESTS_FAIL" -eq 0 ]
