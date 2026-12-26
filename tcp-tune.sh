@@ -52,6 +52,7 @@ PROF_IPV6_ACCEPT_RA="no"
 PROF_FORWARD=0
 
 # Parsed iperf result globals
+# shellcheck disable=SC2034
 IPF_STATUS=""
 IPF_SEND_MBPS=""
 IPF_RECV_MBPS=""
@@ -284,6 +285,7 @@ parse_iperf_text() {
 
     case "$_pi_out" in
         OK\|*)
+            # shellcheck disable=SC2034
             IPF_STATUS="OK"
             _pi_rest="${_pi_out#OK|}"
             IPF_SEND_MBPS="${_pi_rest%%|*}"; _pi_rest="${_pi_rest#*|}"
@@ -295,6 +297,7 @@ parse_iperf_text() {
             return 0
             ;;
         *)
+            # shellcheck disable=SC2034
             IPF_STATUS="ERR"
             IPF_SEND_MBPS=""
             IPF_RECV_MBPS=""
@@ -439,6 +442,7 @@ float_to_int() {
 
 # Library guard for unit tests
 if [ "${RENCAI_TCP_LIB_ONLY:-0}" = "1" ]; then
+    # shellcheck disable=SC2317
     return 0 2>/dev/null || exit 0
 fi
 
@@ -591,10 +595,8 @@ parse_args() {
 detect_os() {
     if [ -r /etc/os-release ]; then
         OS_NAME="$(awk -F= '/^PRETTY_NAME=/{v=$2; gsub(/^"|"/,"",v); print v; exit}' /etc/os-release)"
-        OS_ID="$(awk -F= '/^ID=/{v=$2; gsub(/^"|"/,"",v); print v; exit}' /etc/os-release)"
     else
         OS_NAME="Linux"
-        OS_ID="unknown"
     fi
 }
 
@@ -1179,7 +1181,7 @@ run_iperf_calibration() {
         die "Baseline iperf3 failed; check server reachability and port."
     fi
     _rc_base_recv_int="$(float_to_int "$IPF_RECV_MBPS")"
-    log_info "BASELINE  (no maxrate): send=${IPF_SEND_MBPS}M recv=${IPF_RECV_MBPS}M retr=${IPF_RETR} (${IPF_RETR_PCT}%) minrtt=${SS_MINRTT:-n/a}ms bw=${SS_BBR_BW:-n/a}"
+    log_info "BASELINE  (no maxrate): send=${IPF_SEND_MBPS}M recv=${IPF_RECV_MBPS}M sent=${IPF_SENT_MB}MB retr=${IPF_RETR} (${IPF_RETR_PCT}%) minrtt=${SS_MINRTT:-n/a}ms bw=${SS_BBR_BW:-n/a} deliv=${SS_DELIVERY:-n/a} cwnd=${SS_CWND:-n/a} reord=${SS_REORD:-n/a}"
 
     # Refine BDP sysctl buffers from measured RTT & throughput
     if [ -n "$SS_MINRTT" ]; then

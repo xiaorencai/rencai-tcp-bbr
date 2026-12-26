@@ -45,7 +45,8 @@ assert_rc() {
 }
 
 # Load library functions without executing main
-RENCAI_TCP_LIB_ONLY=1
+export RENCAI_TCP_LIB_ONLY=1
+# shellcheck disable=SC1090
 . "$TUNE_SH"
 
 printf '=== Profile Sizing Tests ===\n'
